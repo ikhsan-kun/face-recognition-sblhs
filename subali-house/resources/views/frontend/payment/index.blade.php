@@ -158,23 +158,16 @@
 
                     <h4 class="method-title">Metode Pembayaran</h4>
 
-                    <form action="{{ route('payment.process', $booking) }}" method="POST">
-                        @csrf
+                    <div class="mb-3">
+                        <select name="payment_method" id="paymentMethod" class="form-select">
+                            <option value="" selected disabled>-- Pembayaran Otomatis Midtrans --</option>
+                            <option value="midtrans">Semua Metode (QRIS, VA, E-Wallet)</option>
+                        </select>
+                    </div>
 
-                        <div class="mb-3">
-                            <select name="payment_method" class="form-select" required>
-                                <option value="" selected disabled>-- Pilih Metode --</option>
-                                <option value="qris">QRIS</option>
-                                <option value="gopay">GoPay</option>
-                                <option value="shopeepay">ShopeePay</option>
-                                <option value="dana">DANA</option>
-                            </select>
-                        </div>
-
-                        <button type="submit" class="btn btn-pay w-100">
-                            <i class="bi bi-credit-card"></i> Bayar Sekarang
-                        </button>
-                    </form>
+                    <button type="button" id="pay-button" class="btn btn-pay w-100">
+                        <i class="bi bi-credit-card"></i> Bayar Sekarang
+                    </button>
 
                     <hr class="my-4">
 
@@ -186,4 +179,65 @@
         </div>
     </div>
 </div>
+</div>
 @endsection
+
+@push('scripts')
+<!-- Masukkan script Midtrans Snap -->
+<script src="{{ config('services.midtrans.is_production') ? 'https://app.midtrans.com/snap/snap.js' : 'https://app.sandbox.midtrans.com/snap/snap.js' }}" data-client-key="{{ $midtransClientKey }}"></script>
+
+<script>
+    document.getElementById('pay-button').onclick = async function () {
+        const payBtn = this;
+        payBtn.disabled = true;
+        payBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Memuat...';
+
+        try {
+            // Minta Snap Token ke server kita
+            const response = await fetch('{{ route("payment.snap-token", $booking) }}', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                }
+            });
+
+            const data = await response.json();
+
+            if (data.success && data.token) {
+                // Panggil popup Midtrans
+                snap.pay(data.token, {
+                    onSuccess: function (result) {
+                        // Pembayaran sukses, arahkan ke callback
+                        window.location.href = "{{ route('payment.callback') }}?order_id=" + data.order_id;
+                    },
+                    onPending: function (result) {
+                        // Menunggu pembayaran
+                        window.location.href = "{{ route('payment.callback') }}?order_id=" + data.order_id;
+                    },
+                    onError: function (result) {
+                        alert("Terjadi kesalahan pada pembayaran!");
+                        payBtn.disabled = false;
+                        payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
+                    },
+                    onClose: function () {
+                        // User menutup popup tanpa membayar
+                        alert("Anda menutup popup sebelum menyelesaikan pembayaran.");
+                        payBtn.disabled = false;
+                        payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
+                    }
+                });
+            } else {
+                alert("Gagal mendapatkan token pembayaran: " + (data.message || 'Error tidak diketahui'));
+                payBtn.disabled = false;
+                payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
+            }
+        } catch (err) {
+            console.error(err);
+            alert("Gagal terhubung ke server pembayaran.");
+            payBtn.disabled = false;
+            payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
+        }
+    };
+</script>
+@endpush

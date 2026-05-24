@@ -18,10 +18,10 @@ class MidtransService
 
     public function __construct()
     {
-        $this->merchantId = config('midtrans.merchant_id');
-        $this->clientKey = config('midtrans.client_key');
-        $this->serverKey = config('midtrans.server_key');
-        $this->isProduction = config('midtrans.is_production', false);
+        $this->merchantId = config('services.midtrans.merchant_id', '');
+        $this->clientKey = config('services.midtrans.client_key');
+        $this->serverKey = config('services.midtrans.server_key');
+        $this->isProduction = config('services.midtrans.is_production', false);
         $this->baseUrl = $this->isProduction
             ? 'https://api.midtrans.com'
             : 'https://api.sandbox.midtrans.com';
@@ -65,7 +65,23 @@ class MidtransService
                 'item_details' => $itemDetails,
             ];
 
-            $response = $this->sendRequest('/v1/snap/token', $payloads);
+            // Snap API menggunakan base URL yang berbeda dari Core API
+            $snapBaseUrl = $this->isProduction
+                ? 'https://app.midtrans.com'
+                : 'https://app.sandbox.midtrans.com';
+
+            $client = new \GuzzleHttp\Client(['base_uri' => $snapBaseUrl, 'timeout' => 30]);
+
+            $snapResponse = $client->post('/snap/v1/transactions', [
+                'headers' => [
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                    'Authorization' => 'Basic ' . base64_encode($this->serverKey . ':'),
+                ],
+                'json' => $payloads,
+            ]);
+
+            $response = json_decode($snapResponse->getBody()->getContents(), true);
 
             if (isset($response['token'])) {
                 return [

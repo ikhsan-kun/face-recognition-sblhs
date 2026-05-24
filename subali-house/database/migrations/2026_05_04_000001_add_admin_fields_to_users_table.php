@@ -10,11 +10,17 @@ return new class extends Migration
     {
         Schema::table('users', function (Blueprint $table) {
             if (!Schema::hasColumn('users', 'role')) {
-                $table->string('role')->default('user')->after('password');
+                $col = $table->string('role')->default('user');
+                if (Schema::hasColumn('users', 'password')) {
+                    $col->after('password');
+                }
             }
 
             if (!Schema::hasColumn('users', 'is_admin')) {
-                $table->boolean('is_admin')->default(false)->after('role');
+                $col = $table->boolean('is_admin')->default(false);
+                if (Schema::hasColumn('users', 'role')) {
+                    $col->after('role');
+                }
             }
         });
     }

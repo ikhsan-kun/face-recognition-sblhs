@@ -62,12 +62,15 @@ Route::prefix('booking')->name('booking.')->middleware('auth')->group(function (
 */
 
 Route::prefix('payment')->name('payment.')->group(function () {
-    Route::get('/{booking}', [PaymentController::class, 'show'])->name('show');
-    Route::post('/{booking}/snap-token', [PaymentController::class, 'getSnapToken'])->name('snap-token');
+    // Route spesifik harus di atas wildcard /{booking}
     Route::get('/callback', [PaymentController::class, 'callback'])->name('callback');
     Route::post('/notification', [PaymentController::class, 'notification'])->name('notification');
     Route::get('/confirmation/{booking}', [PaymentController::class, 'confirmation'])->name('confirmation');
     Route::post('/confirmation/{booking}', [PaymentController::class, 'confirmation'])->name('confirmation.store');
+
+    // Wildcard route harus paling bawah
+    Route::get('/{booking}', [PaymentController::class, 'show'])->name('show');
+    Route::post('/{booking}/snap-token', [PaymentController::class, 'getSnapToken'])->name('snap-token');
 });
 
 /*

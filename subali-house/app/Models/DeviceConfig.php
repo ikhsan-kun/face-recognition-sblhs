@@ -73,23 +73,50 @@ class DeviceConfig extends Model
     }
 
     /**
-     * Unlock door
+     * Unlock door — mengirim POST ke /unlock di perangkat IoT
      */
     public function unlockDoor(int $duration = 5): bool
     {
-        $settings = $this->settings ?? [];
-        $settings['unlock_duration'] = $duration;
-        $this->settings = $settings;
-        $this->save();
+        try {
+            $client   = new \GuzzleHttp\Client();
+            $response = $client->post("http://{$this->ip_address}:{$this->port}/unlock", [
+                'json'    => ['duration' => $duration],
+                'timeout' => 5,
+            ]);
 
-        return $this->sendCommand('UNLOCK');
+            if ($response->getStatusCode() === 200) {
+                // Simpan durasi ke settings
+                $settings                    = $this->settings ?? [];
+                $settings['unlock_duration'] = $duration;
+                $this->settings              = $settings;
+                $this->save();
+                \Log::info("Door unlocked via DeviceConfig for device: {$this->device_name}");
+                return true;
+            }
+
+            return false;
+        } catch (\Exception $e) {
+            \Log::error("DeviceConfig unlockDoor gagal untuk {$this->device_name}: " . $e->getMessage());
+            return false;
+        }
     }
 
     /**
-     * Lock door
+     * Lock door — mengirim POST ke /lock di perangkat IoT
      */
     public function lockDoor(): bool
     {
-        return $this->sendCommand('LOCK');
+        try {
+            $client   = new \GuzzleHttp\Client();
+            $response = $client->post("http://{$this->ip_address}:{$this->port}/lock", [
+                'timeout' => 5,
+            ]);
+
+            \Log::info("Door locked via DeviceConfig for device: {$this->device_name}");
+            return $response->getStatusCode() === 200;
+        } catch (\Exception $e) {
+            \Log::error("DeviceConfig lockDoor gagal untuk {$this->device_name}: " . $e->getMessage());
+            return false;
+        }
     }
 }

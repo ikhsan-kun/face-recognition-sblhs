@@ -42,24 +42,24 @@ class BookingController extends Controller
         }
 
         $validated = $request->validate([
-            'room_id' => 'required|exists:rooms,id',
-            'start_date' => 'required|date',
-            'duration_months' => 'required|integer|min:1|max:12',
-            'payment_method' => 'required|in:qris,dana,shopeepay,gopay',
+            'room_id'          => 'required|exists:rooms,id',
+            'start_date'       => 'required|date',
+            'duration_months'  => 'required|integer|min:1|max:12',
+            'payment_method'   => 'required|in:qris,dana,shopeepay,gopay',
         ]);
 
         $booking = null;
-        $successData = [];
 
-        DB::transaction(function () use ($validated, $user, &$booking, &$successData) {
+        DB::transaction(function () use ($validated, $user, &$booking) {
             $room = Room::findOrFail($validated['room_id']);
 
+            // Cek kamar masih ditempati
             $roomStillOccupied = Booking::where('room_id', $room->id)
                 ->whereIn('payment_status', ['paid', 'success', 'settlement'])
                 ->whereDate('start_date', '<=', now())
                 ->where(function ($query) {
                     $query->whereNull('end_date')
-                        ->orWhereDate('end_date', '>=', now());
+                          ->orWhereDate('end_date', '>=', now());
                 })
                 ->exists();
 
@@ -69,76 +69,47 @@ class BookingController extends Controller
                 ]);
             }
 
+            // Buat atau perbarui data tenant
             $tenant = Tenant::where('email', $user->email)->first();
 
             if (!$tenant) {
                 $tenant = new Tenant();
-                $tenant->name = $user->name;
-                $tenant->email = $user->email;
-                $tenant->phone = $user->phone ?? '-';
-                $tenant->status = 'active';
+                $tenant->name   = $user->name;
+                $tenant->email  = $user->email;
+                $tenant->phone  = $user->phone ?? '-';
+                $tenant->status = 'pending';
                 $tenant->save();
             } else {
-                $tenant->name = $user->name;
+                $tenant->name  = $user->name;
                 $tenant->email = $user->email;
                 $tenant->phone = $tenant->phone ?: ($user->phone ?? '-');
-                $tenant->status = 'active';
                 $tenant->save();
             }
 
-            $startDate = Carbon::parse($validated['start_date']);
-            $endDate = $startDate->copy()->addMonthsNoOverflow((int) $validated['duration_months']);
-            $price = $room->price ?? 500000;
+            $startDate   = Carbon::parse($validated['start_date']);
+            $endDate     = $startDate->copy()->addMonthsNoOverflow((int) $validated['duration_months']);
+            $price       = $room->price ?? 500000;
             $totalAmount = $price * (int) $validated['duration_months'];
 
+            // Buat booking dengan status PENDING — belum bayar
             $booking = new Booking();
-            $booking->tenant_id = $tenant->id;
-            $booking->room_id = $room->id;
-            $booking->booking_date = now();
-            $booking->start_date = $startDate;
-            $booking->end_date = $endDate;
+            $booking->tenant_id      = $tenant->id;
+            $booking->room_id        = $room->id;
+            $booking->booking_date   = now();
+            $booking->start_date     = $startDate;
+            $booking->end_date       = $endDate;
             $booking->duration_months = (int) $validated['duration_months'];
-            $booking->total_amount = $totalAmount;
+            $booking->total_amount   = $totalAmount;
             $booking->payment_method = $validated['payment_method'];
-            $booking->payment_status = 'paid';
-            $booking->status = 'active';
+            $booking->payment_status = 'pending'; // ← Akan berubah setelah Midtrans konfirmasi
+            $booking->status         = 'pending';
             $booking->save();
-
-            if (Schema::hasColumn('rooms', 'status')) {
-                $room->status = 'occupied';
-                $room->save();
-            }
-
-            $this->assignAccessCard($tenant, $room);
-
-            if (class_exists(Payment::class)) {
-    $payment = new Payment();
-    $payment->booking_id = $booking->id;
-    $payment->amount = $totalAmount;
-    $payment->payment_method = $validated['payment_method'];
-    $payment->payment_status = 'success';
-    $payment->paid_at = now();
-    $payment->save();
-}
-
-            $successData = [
-                'booking_id' => $booking->id,
-                'room_id' => $room->id,
-                'room_number' => $room->room_number,
-                'start_date' => $startDate->toDateString(),
-                'end_date' => $endDate->toDateString(),
-                'duration_months' => (int) $validated['duration_months'],
-                'total_amount' => $totalAmount,
-                'access_card_number' => $tenant->access_card_number,
-            ];
+            // Room status TIDAK diubah dulu — baru berubah setelah pembayaran lunas
         });
 
-        session([
-            'last_success_booking_id' => $booking->id,
-            'last_success_booking_data' => $successData,
-        ]);
-
-        return redirect()->route('booking.success', ['booking' => $booking->id]);
+        // Arahkan user ke halaman pembayaran Midtrans
+        return redirect()->route('payment.show', ['booking' => $booking->id])
+            ->with('info', 'Booking berhasil dibuat! Silakan selesaikan pembayaran untuk mengaktifkan kamar.');
     }
 
     public function success(Booking $booking)
