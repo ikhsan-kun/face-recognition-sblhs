@@ -207,6 +207,13 @@ class MidtransService
                     $booking->room->status = Room::STATUS_OCCUPIED;
                     $booking->room->save();
 
+                    // Aktifkan tenant & booking
+                    $booking->status = 'active';
+                    $booking->save();
+
+                    $booking->tenant->status = Tenant::STATUS_ACTIVE;
+                    $booking->tenant->save();
+
                     return [
                         'success' => true,
                         'message' => 'Payment confirmed',

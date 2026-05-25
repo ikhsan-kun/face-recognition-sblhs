@@ -66,7 +66,7 @@ class Tenant extends Model
     public function currentBooking()
     {
         return $this->hasOne(Booking::class)
-            ->where('payment_status', 'paid')
+            ->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
             ->where('start_date', '<=', now())
             ->where(function ($query) {
                 $query->whereNull('end_date')
@@ -79,7 +79,14 @@ class Tenant extends Model
      */
     public function hasValidPayment(): bool
     {
-        return $this->currentBooking() !== null;
+        return $this->bookings()
+            ->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
+            ->where('start_date', '<=', now())
+            ->where(function ($query) {
+                $query->whereNull('end_date')
+                    ->orWhere('end_date', '>=', now());
+            })
+            ->exists();
     }
 
     /**
