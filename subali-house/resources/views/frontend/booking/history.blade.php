@@ -6,6 +6,12 @@
 @php
     $bulan=[1=>'Januari',2=>'Februari',3=>'Maret',4=>'April',5=>'Mei',6=>'Juni',7=>'Juli',8=>'Agustus',9=>'September',10=>'Oktober',11=>'November',12=>'Desember'];
     $tgl=fn($d)=>$d?$d->format('d').' '.$bulan[(int)$d->format('m')].' '.$d->format('Y'):'-';
+
+    // Check if user has active booking
+    $tenant = \App\Models\Tenant::where('email', Auth::user()->email)->first();
+    $hasActiveBooking = $tenant
+        ? \App\Models\Booking::where('tenant_id', $tenant->id)->active()->exists()
+        : false;
 @endphp
 
 <style>
@@ -45,7 +51,13 @@
 <div class="container py-4">
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h2 class="page-title"><i class="bi bi-calendar-check"></i> Pemesanan Saya</h2>
-        <a href="{{ route('booking.create') }}" class="btn btn-main"><i class="bi bi-plus"></i> Booking Baru</a>
+        @if(!$hasActiveBooking)
+            <a href="{{ route('booking.create') }}" class="btn btn-main"><i class="bi bi-plus"></i> Booking Baru</a>
+        @else
+            <span class="badge bg-success rounded-pill px-3 py-2" style="font-size:.85rem;">
+                <i class="bi bi-house-check-fill"></i> Kamar Aktif
+            </span>
+        @endif
     </div>
 
     @if(session('success'))

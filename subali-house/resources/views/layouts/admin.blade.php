@@ -156,57 +156,7 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 
 <script>
-    document.addEventListener('DOMContentLoaded', function () {
-        document.querySelectorAll('table').forEach(function (table) {
-            const headerRows = table.querySelectorAll('thead tr');
-
-            headerRows.forEach(function (row) {
-                const cells = Array.from(row.children);
-                const aksiIndexes = [];
-
-                cells.forEach(function (cell, index) {
-                    if (cell.textContent.trim().toLowerCase().includes('aksi')) {
-                        aksiIndexes.push(index);
-                    }
-                });
-
-                aksiIndexes.reverse().forEach(function (index) {
-                    table.querySelectorAll('tr').forEach(function (tr) {
-                        if (tr.children[index]) {
-                            tr.children[index].remove();
-                        }
-                    });
-                });
-            });
-        });
-
-        document.querySelectorAll('a, button, input[type="submit"]').forEach(function (el) {
-            const text = (el.textContent || el.value || '').trim().toLowerCase();
-
-            if (
-                text.includes('filter') ||
-                text.includes('reset') ||
-                text.includes('export') ||
-                text.includes('unduh') ||
-                text.includes('download')
-            ) {
-                const form = el.closest('form');
-                const card = el.closest('.filter-card, .filter-section, .filter-box, .filter-form, .export-card');
-
-                if (card) {
-                    card.remove();
-                } else if (form && form.querySelectorAll('input, select').length > 0 && text.includes('filter')) {
-                    form.remove();
-                } else {
-                    el.remove();
-                }
-            }
-        });
-
-        document.querySelectorAll('a[href*="export"], form[action*="export"]').forEach(function (el) {
-            el.remove();
-        });
-    });
+    // Admin layout JS
 </script>
 
 @stack('scripts')

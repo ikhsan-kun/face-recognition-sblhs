@@ -50,8 +50,11 @@
         ->merge($bookingHistory)
         ->first(fn($b)=>$isRoomActive($b));
 
-    $nomorKartu=$tenant->access_card_number ?? null;
+    // Gunakan rfid_code sebagai identifier utama kartu akses
     $kodeKartu=$tenant->rfid_code ?? $tenant->rfid_uid ?? null;
+    // nomorKartu: untuk tampilan nomor kartu fisik (access_card_number)
+    // Jika rfid_code ada, anggap kartu sudah terdaftar
+    $nomorKartu=$kodeKartu ?? ($tenant->access_card_number ?? null);
     $wajahTerdaftar=!empty($tenant->face_encoding) || !empty($tenant->face_id) || !empty($tenant->face_image);
 @endphp
 
@@ -144,16 +147,19 @@
                             <div class="access-box-icon"><i class="bi bi-credit-card"></i></div>
                             <div class="access-box-title">Nomor Kartu Anda</div>
 
-                            @if($nomorKartu)
-                                <p class="access-box-text">Silakan ke pemilik kost untuk mengambil kartu akses masuk.</p>
-                                <span class="card-number">Nomor Kartu {{ $nomorKartu }}</span>
-
-                                @if($kodeKartu)
-                                    <p class="small text-muted mt-2 mb-0">Kode kartu: <strong>{{ $kodeKartu }}</strong></p>
+                            @if($kodeKartu)
+                                <p class="access-box-text">Kartu RFID Anda sudah terdaftar dan siap digunakan untuk akses masuk.</p>
+                                <div class="card-number mb-2">
+                                    <i class="bi bi-credit-card-fill me-1"></i>
+                                    {{ $kodeKartu }}
+                                </div>
+                                @if($tenant->access_card_number && $tenant->access_card_number !== $kodeKartu)
+                                    <p class="small text-muted mb-0">Nomor Kartu: {{ $tenant->access_card_number }}</p>
                                 @endif
+                                <span class="badge bg-success mt-1"><i class="bi bi-check-circle-fill"></i> RFID Aktif</span>
                             @else
-                                <p class="access-box-text">Nomor kartu belum tersedia. Silakan hubungi admin untuk mendapatkan kartu akses.</p>
-                                <a href="https://wa.me/6281234567890" target="_blank" class="btn btn-sm btn-outline-main">Hubungi Admin</a>
+                                <p class="access-box-text">Kartu RFID belum tersedia. Admin akan segera menetapkan RFID untuk akses pintu Anda.</p>
+                                <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> Menunggu RFID dari Admin</span>
                             @endif
                         </div>
                     </div>
@@ -197,15 +203,12 @@
                 <div class="card-body">
                     <i class="bi bi-credit-card stat-icon" style="font-size:2.5rem"></i>
                     <h5 class="mt-2">Akses Kartu</h5>
-                    @if($nomorKartu)
-                        <span class="badge bg-success mb-2">Terdaftar</span>
-                        <p class="small text-muted mb-0">Nomor Kartu {{ $nomorKartu }}</p>
-                        @if($kodeKartu)
-                            <p class="small text-muted mb-0">{{ $kodeKartu }}</p>
-                        @endif
+                    @if($kodeKartu)
+                        <span class="badge bg-success mb-2"><i class="bi bi-check-circle-fill"></i> Terdaftar</span>
+                        <p class="small text-muted mb-0 fw-bold" style="letter-spacing:1px;">{{ $kodeKartu }}</p>
                     @else
-                        <span class="badge bg-secondary mb-2">Belum</span>
-                        <div><a href="https://wa.me/6281234567890" target="_blank" class="small link-main">Hubungi admin</a></div>
+                        <span class="badge bg-secondary mb-2">Belum Terdaftar</span>
+                        <div><small class="text-muted">Tunggu admin assign RFID</small></div>
                     @endif
                 </div>
             </div>

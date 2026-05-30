@@ -1,4 +1,5 @@
 <?php
+
 namespace App\Notifications;
 
 use Illuminate\Bus\Queueable;
@@ -25,9 +26,13 @@ class PaymentSuccessNotification extends Notification
 
     public function toArray($notifiable)
     {
+        $booking = $this->payment->booking;
+        $roomNumber = $booking?->room?->room_number ?? 'kamar';
+        $endDate = $booking?->end_date;
+
         return [
             'title' => 'Pembayaran Berhasil',
-            'message' => "Pembayaran untuk kamar {$this->payment->rental->room->room_number} telah berhasil. Masa sewa Anda diperpanjang hingga {$this->payment->rental->end_date->format('d M Y')}.",
+            'message' => "Pembayaran untuk kamar {$roomNumber} telah berhasil. Masa sewa Anda diperpanjang hingga " . ($endDate ? $endDate->format('d M Y') : 'tidak diketahui') . ".",
             'payment_id' => $this->payment->id,
             'amount' => $this->payment->amount,
         ];
@@ -35,9 +40,11 @@ class PaymentSuccessNotification extends Notification
 
     public function toBroadcast($notifiable)
     {
+        $roomNumber = $this->payment->booking?->room?->room_number ?? 'kamar';
+
         return new BroadcastMessage([
             'title' => 'Pembayaran Berhasil',
-            'message' => "Pembayaran untuk kamar {$this->payment->rental->room->room_number} telah berhasil.",
+            'message' => "Pembayaran untuk kamar {$roomNumber} telah berhasil.",
         ]);
     }
 

@@ -23,6 +23,11 @@ class BookingController extends Controller
 
     public function create(Request $request)
     {
+        $user = Auth::user();
+
+        // Check if user already has an active booking
+        $activeBooking = $this->getActiveBookingForUser($user);
+
         $rooms = Room::all()->sortBy(function ($room) {
             preg_match('/\d+/', $room->room_number, $match);
             return isset($match[0]) ? (int) $match[0] : 999;
@@ -30,7 +35,7 @@ class BookingController extends Controller
 
         $selectedRoom = $request->filled('room_id') ? Room::find($request->room_id) : null;
 
-        return view('frontend.booking.create', compact('rooms', 'selectedRoom'));
+        return view('frontend.booking.create', compact('rooms', 'selectedRoom', 'activeBooking'));
     }
 
     public function store(Request $request)
@@ -39,6 +44,13 @@ class BookingController extends Controller
 
         if (!$user) {
             return redirect()->route('login');
+        }
+
+        // Cek apakah user sudah punya booking aktif (paid & belum expired)
+        $activeBooking = $this->getActiveBookingForUser($user);
+        if ($activeBooking) {
+            return redirect()->route('booking.create')
+                ->with('error', 'Anda sudah memiliki kamar aktif (Kamar ' . ($activeBooking->room->room_number ?? '-') . '). Anda hanya bisa memesan kamar baru setelah masa sewa kamar saat ini berakhir pada ' . ($activeBooking->end_date ? $activeBooking->end_date->format('d/m/Y') : '-') . '.');
         }
 
         $validated = $request->validate([
@@ -59,7 +71,7 @@ class BookingController extends Controller
                 ->whereDate('start_date', '<=', now())
                 ->where(function ($query) {
                     $query->whereNull('end_date')
-                          ->orWhereDate('end_date', '>=', now());
+                        ->orWhereDate('end_date', '>=', now());
                 })
                 ->exists();
 
@@ -69,20 +81,36 @@ class BookingController extends Controller
                 ]);
             }
 
-            // Buat atau perbarui data tenant
-            $tenant = Tenant::where('email', $user->email)->first();
+            // Double-check: cek lagi apakah user sudah punya booking aktif (race condition safety)
+            $tenant = Tenant::where('email', Auth::user()->email)->first();
+            if ($tenant) {
+                $hasActive = Booking::where('tenant_id', $tenant->id)
+                    ->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
+                    ->where(function ($query) {
+                        $query->whereNull('end_date')
+                            ->orWhereDate('end_date', '>=', now());
+                    })
+                    ->exists();
 
+                if ($hasActive) {
+                    throw ValidationException::withMessages([
+                        'room_id' => 'Anda sudah memiliki kamar aktif. Tidak bisa memesan kamar lain.',
+                    ]);
+                }
+            }
+
+            // Buat atau perbarui data tenant
             if (!$tenant) {
                 $tenant = new Tenant();
-                $tenant->name   = $user->name;
-                $tenant->email  = $user->email;
-                $tenant->phone  = $user->phone ?? '-';
+                $tenant->name   = Auth::user()->name;
+                $tenant->email  = Auth::user()->email;
+                $tenant->phone  = Auth::user()->phone ?? '-';
                 $tenant->status = 'pending';
                 $tenant->save();
             } else {
-                $tenant->name  = $user->name;
-                $tenant->email = $user->email;
-                $tenant->phone = $tenant->phone ?: ($user->phone ?? '-');
+                $tenant->name  = Auth::user()->name;
+                $tenant->email = Auth::user()->email;
+                $tenant->phone = $tenant->phone ?: (Auth::user()->phone ?? '-');
                 $tenant->save();
             }
 
@@ -161,9 +189,9 @@ class BookingController extends Controller
         do {
             $code = strtoupper(
                 str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT) . ' ' .
-                str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT) . ' ' .
-                str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT) . ' ' .
-                str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT)
+                    str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT) . ' ' .
+                    str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT) . ' ' .
+                    str_pad(dechex(random_int(0, 255)), 2, '0', STR_PAD_LEFT)
             );
         } while (Tenant::where('rfid_code', $code)->exists());
 
@@ -194,7 +222,10 @@ class BookingController extends Controller
 
     public function destroy(Booking $booking)
     {
-        $booking->room->update(['status' => 'available']);
+        if ($booking->room) {
+            $booking->room->update(['status' => 'available']);
+        }
+
         $booking->delete();
 
         return redirect()->route('admin.bookings.index')
@@ -203,19 +234,90 @@ class BookingController extends Controller
 
     public function approve(Booking $booking)
     {
-        $booking->update(['payment_status' => 'paid']);
-        $booking->room->update(['status' => 'occupied']);
-        $booking->tenant->update(['status' => 'active']);
+        // Cek jika booking sudah dibayar
+        if (in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+            return back()->with('info', 'Booking ini sudah di-approve sebelumnya.');
+        }
 
-        $this->assignAccessCard($booking->tenant, $booking->room);
+        DB::transaction(function () use ($booking) {
+            $booking->update([
+                'payment_status' => 'paid',
+                'payment_date' => now(),
+            ]);
 
-        return back()->with('success', 'Booking approved successfully');
+            if ($booking->room) {
+                $booking->room->update(['status' => 'occupied']);
+            }
+
+            if ($booking->tenant) {
+                $booking->tenant->update([
+                    'status' => 'active',
+                    'room_id' => $booking->room_id,
+                ]);
+            }
+
+            // Buat payment record jika belum ada (supaya konsisten di daftar pembayaran)
+            $existingPayment = Payment::where('booking_id', $booking->id)
+                ->where('payment_status', 'success')
+                ->first();
+
+            if (!$existingPayment) {
+                Payment::create([
+                    'booking_id' => $booking->id,
+                    'amount' => $booking->total_amount,
+                    'payment_method' => $booking->payment_method ?? $booking->midtrans_payment_type ?? 'manual',
+                    'payment_status' => 'success',
+                    'transaction_id' => $booking->midtrans_transaction_id ?? ('APPROVE-' . $booking->id . '-' . time()),
+                    'paid_at' => now(),
+                ]);
+            }
+        });
+
+        // RFID tidak otomatis di-assign — admin akan assign manual setelah pembayaran
+        return back()->with('success', 'Booking berhasil di-approve. Silakan assign RFID untuk akses kamar penghuni.');
+    }
+
+    /**
+     * Admin assigns RFID to tenant after booking is paid
+     */
+    public function assignRfid(Request $request, Booking $booking)
+    {
+        $booking->load(['tenant', 'room']);
+
+        // Pastikan booking sudah dibayar
+        if (!in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+            return back()->with('error', 'RFID hanya bisa di-assign untuk booking yang sudah dibayar.');
+        }
+
+        $validated = $request->validate([
+            'rfid_code' => 'required|string|max:50',
+        ]);
+
+        // Cek RFID sudah terdaftar ke tenant lain
+        $existingTenant = Tenant::where('rfid_code', $validated['rfid_code'])
+            ->where('id', '!=', $booking->tenant_id)
+            ->first();
+
+        if ($existingTenant) {
+            return back()->with('error', 'Kode RFID sudah terdaftar ke penghuni lain (' . $existingTenant->name . ').');
+        }
+
+        if ($booking->tenant) {
+            $booking->tenant->update([
+                'rfid_code' => $validated['rfid_code'],
+                'room_id' => $booking->room_id,
+            ]);
+        }
+
+        return back()->with('success', 'RFID berhasil di-assign ke ' . ($booking->tenant->name ?? 'tenant') . ' untuk Kamar ' . ($booking->room->room_number ?? '-') . '.');
     }
 
     public function reject(Booking $booking)
     {
         $booking->update(['payment_status' => 'cancelled']);
-        $booking->room->update(['status' => 'available']);
+        if ($booking->room) {
+            $booking->room->update(['status' => 'available']);
+        }
 
         return back()->with('success', 'Booking rejected');
     }
@@ -223,7 +325,9 @@ class BookingController extends Controller
     public function cancel(Booking $booking)
     {
         $booking->update(['payment_status' => 'cancelled']);
-        $booking->room->update(['status' => 'available']);
+        if ($booking->room) {
+            $booking->room->update(['status' => 'available']);
+        }
 
         return back()->with('success', 'Booking cancelled');
     }
@@ -301,5 +405,72 @@ class BookingController extends Controller
 
         return redirect()->route('payment.show', $newBooking)
             ->with('success', 'Silakan selesaikan pembayaran untuk menambah masa sewa.');
+    }
+
+    /**
+     * Get active booking for a user (paid & not expired)
+     */
+    private function getActiveBookingForUser($user): ?Booking
+    {
+        $tenant = Tenant::where('email', $user->email)->first();
+
+        if (!$tenant) {
+            return null;
+        }
+
+        return Booking::with('room')
+            ->where('tenant_id', $tenant->id)
+            ->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
+            ->where(function ($query) {
+                $query->whereNull('end_date')
+                    ->orWhereDate('end_date', '>=', now());
+            })
+            ->latest('end_date')
+            ->first();
+    }
+
+    /**
+     * Synchronize pending bookings with successful payments
+     */
+    public function syncPaymentStatus()
+    {
+        try {
+            DB::beginTransaction();
+            $updatedCount = 0;
+
+            // Get pending bookings
+            $bookings = Booking::where('payment_status', 'pending')->get();
+
+            foreach ($bookings as $booking) {
+                $hasPayment = Payment::where('booking_id', $booking->id)
+                    ->where('payment_status', 'success')
+                    ->exists();
+
+                if ($hasPayment) {
+                    $booking->update([
+                        'payment_status' => 'paid',
+                        'payment_date' => now(),
+                    ]);
+
+                    if ($booking->room) {
+                        $booking->room->update(['status' => 'occupied']);
+                    }
+
+                    if ($booking->tenant) {
+                        $booking->tenant->update([
+                            'status' => 'active',
+                            'room_id' => $booking->room_id,
+                        ]);
+                    }
+                    $updatedCount++;
+                }
+            }
+
+            DB::commit();
+            return back()->with('success', "Sinkronisasi berhasil! {$updatedCount} data pemesanan & status penghuni telah diperbaiki.");
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return back()->with('error', 'Gagal melakukan sinkronisasi: ' . $e->getMessage());
+        }
     }
 }

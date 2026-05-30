@@ -65,6 +65,7 @@ Route::prefix('payment')->name('payment.')->group(function () {
     // Route spesifik harus di atas wildcard /{booking}
     Route::get('/callback', [PaymentController::class, 'callback'])->name('callback');
     Route::post('/notification', [PaymentController::class, 'notification'])->name('notification');
+    Route::post('/success', [PaymentController::class, 'handleSnapSuccess'])->name('snap-success');
     Route::get('/confirmation/{booking}', [PaymentController::class, 'confirmation'])->name('confirmation');
     Route::post('/confirmation/{booking}', [PaymentController::class, 'confirmation'])->name('confirmation.store');
 
@@ -79,8 +80,8 @@ Route::prefix('payment')->name('payment.')->group(function () {
 |--------------------------------------------------------------------------
 */
 
-Route::prefix('face')->name('face.')->group(function () {
-    Route::get('/register', [FaceController::class, 'register'])->name('register')->middleware('auth');
+Route::prefix('face')->name('face.')->middleware('auth')->group(function () {
+    Route::get('/register', [FaceController::class, 'register'])->name('register');
     Route::post('/register', [FaceController::class, 'storeFace'])->name('store');
     Route::post('/verify', [FaceController::class, 'verify'])->name('verify');
     Route::get('/verify-page', [FaceController::class, 'verifyPage'])->name('verify-page');
@@ -109,6 +110,7 @@ Route::prefix('access')->name('access.')->group(function () {
 Route::prefix('api/iot')->name('api.iot.')->group(function () {
     Route::get('/status', [IoTController::class, 'status'])->name('status');
     Route::post('/verify', [IoTController::class, 'verifyAccess'])->name('verify');
+    Route::post('/verify-face', [IoTController::class, 'verifyAccessByFace'])->name('verify-face');
     Route::post('/unlock', [IoTController::class, 'unlock'])->name('unlock');
     Route::post('/lock', [IoTController::class, 'lock'])->name('lock');
     Route::post('/heartbeat', [IoTController::class, 'heartbeat'])->name('heartbeat');
@@ -130,6 +132,7 @@ Route::middleware(['auth'])->group(function () {
     Route::put('/profile', [TenantController::class, 'updateProfile'])->name('profile.update');
     Route::post('/profile/photo', [TenantController::class, 'updatePhoto'])->name('profile.photo');
     Route::post('/profile/rfid', [TenantController::class, 'updateRfid'])->name('profile.rfid');
+    Route::put('/profile/password', [TenantController::class, 'updatePassword'])->name('profile.password');
 
     Route::get('/my-bookings', [BookingController::class, 'myBookings'])->name('my.bookings');
     Route::get('/my-bookings/{booking}', [BookingController::class, 'bookingDetail'])->name('my.booking.detail');
@@ -161,6 +164,8 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'admin'])->group(fun
     Route::post('/bookings/{booking}/approve', [BookingController::class, 'approve'])->name('bookings.approve');
     Route::post('/bookings/{booking}/reject', [BookingController::class, 'reject'])->name('bookings.reject');
     Route::post('/bookings/{booking}/cancel', [BookingController::class, 'cancel'])->name('bookings.cancel');
+    Route::post('/bookings/{booking}/assign-rfid', [BookingController::class, 'assignRfid'])->name('bookings.assign-rfid');
+    Route::post('/sync-payment-status', [BookingController::class, 'syncPaymentStatus'])->name('sync-payment-status');
 
     Route::prefix('payments')->name('payments.')->group(function () {
         Route::get('/', [PaymentController::class, 'index'])->name('index');

@@ -27,13 +27,14 @@ class PaymentController extends Controller
     public function show(Booking $booking)
     {
         $booking->load(['tenant', 'room']);
-        
-        // Check if user owns this booking
-        if (Auth::check()) {
-            $tenant = Tenant::where('email', Auth::user()->email)->first();
-            if ($tenant && $booking->tenant_id !== $tenant->id) {
-                abort(403, 'Unauthorized access to payment.');
-            }
+
+        if (!Auth::check()) {
+            return redirect()->route('login')->with('error', 'Silakan login untuk mengakses halaman pembayaran.');
+        }
+
+        $tenant = Tenant::where('email', Auth::user()->email)->first();
+        if (!$tenant || $booking->tenant_id !== $tenant->id) {
+            abort(403, 'Unauthorized access to payment.');
         }
 
         $midtransClientKey = $this->midtransService->getClientKey();
@@ -51,6 +52,15 @@ class PaymentController extends Controller
      */
     public function getSnapToken(Request $request, Booking $booking)
     {
+        if (!Auth::check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        $tenant = Tenant::where('email', Auth::user()->email)->first();
+        if (!$tenant || $booking->tenant_id !== $tenant->id) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
         try {
             $result = $this->midtransService->createSnapToken($booking);
             return response()->json($result);
@@ -68,7 +78,7 @@ class PaymentController extends Controller
     public function callback(Request $request)
     {
         $orderId = $request->get('order_id');
-        
+
         if (!$orderId) {
             return redirect()->route('home')
                 ->with('error', 'Invalid payment callback.');
@@ -86,28 +96,75 @@ class PaymentController extends Controller
 
         if ($result['success']) {
             $status = $result['status'];
-            
+
             switch ($status) {
                 case 'settlement':
                 case 'capture':
+                    try {
+                        DB::beginTransaction();
+
+                        // Only write if not already paid
+                        if (!in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+                            $transactionId = $result['response']['transaction_id'] ?? ('TX-' . time());
+                            $paymentType = $result['payment_type'] ?? 'midtrans';
+
+                            $booking->update([
+                                'payment_status' => Booking::PAYMENT_PAID,
+                                'payment_date' => now(),
+                                'midtrans_payment_type' => $paymentType,
+                                'midtrans_transaction_id' => $transactionId,
+                            ]);
+
+                            $existingPayment = Payment::where('booking_id', $booking->id)
+                                ->where('payment_status', Payment::STATUS_SUCCESS)
+                                ->first();
+
+                            if (!$existingPayment) {
+                                Payment::create([
+                                    'booking_id' => $booking->id,
+                                    'amount' => $booking->total_amount,
+                                    'payment_method' => $paymentType,
+                                    'payment_status' => Payment::STATUS_SUCCESS,
+                                    'transaction_id' => $transactionId,
+                                    'paid_at' => now(),
+                                ]);
+                            }
+
+                            if ($booking->room) {
+                                $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+                            }
+
+                            if ($booking->tenant) {
+                                $booking->tenant->update([
+                                    'status' => Tenant::STATUS_ACTIVE,
+                                    'room_id' => $booking->room_id,
+                                ]);
+                            }
+                        }
+                        DB::commit();
+                    } catch (\Exception $e) {
+                        DB::rollBack();
+                        \Illuminate\Support\Facades\Log::error('Callback database update failed: ' . $e->getMessage());
+                    }
+
                     return redirect()->route('booking.success', $booking)
                         ->with('success', 'Pembayaran berhasil! Selamat, Anda resmi menjadi penghuni Subali House.');
-                    
+
                 case 'pending':
                     return redirect()->route('payment.show', $booking)
                         ->with('info', 'Pembayaran masih pending. Silakan selesaikan pembayaran.');
-                    
+
                 case 'expire':
                     $booking->update(['payment_status' => Booking::PAYMENT_EXPIRED]);
                     return redirect()->route('payment.show', $booking)
                         ->with('error', 'Pembayaran expired. Silakan lakukan pemesanan ulang.');
-                    
+
                 case 'cancel':
                 case 'deny':
                     $booking->update(['payment_status' => Booking::PAYMENT_CANCELLED]);
                     return redirect()->route('payment.show', $booking)
                         ->with('error', 'Pembayaran dibatalkan.');
-                    
+
                 default:
                     return redirect()->route('payment.show', $booking);
             }
@@ -118,12 +175,111 @@ class PaymentController extends Controller
     }
 
     /**
+     * Handle Snap payment success directly from browser (via AJAX POST)
+     * This fires when Midtrans onSuccess callback runs in the browser.
+     * More reliable than GET callback in sandbox (webhook may not have fired yet).
+     */
+    public function handleSnapSuccess(Request $request)
+    {
+        $request->validate([
+            'booking_id' => 'required|integer',
+            'order_id'   => 'required|string',
+            'result'     => 'nullable|array',
+        ]);
+
+        $booking = Booking::with(['tenant', 'room'])->find($request->booking_id);
+
+        if (!$booking) {
+            return response()->json(['success' => false, 'message' => 'Booking tidak ditemukan.'], 404);
+        }
+
+        if (!Auth::check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        $tenant = Tenant::where('email', Auth::user()->email)->first();
+        if (!$tenant || $booking->tenant_id !== $tenant->id) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        // Idempotency: already paid
+        if (in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+            return response()->json([
+                'success'  => true,
+                'redirect' => route('booking.success', $booking),
+            ]);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $result        = $request->result ?? [];
+            $transactionId = $result['transaction_id'] ?? ('TX-' . $request->order_id . '-' . time());
+            $paymentType   = $result['payment_type'] ?? ($result['payment_method'] ?? 'midtrans');
+            $grossAmount   = $result['gross_amount'] ?? $booking->total_amount;
+
+            // Update booking
+            $booking->update([
+                'payment_status'           => Booking::PAYMENT_PAID,
+                'payment_date'             => now(),
+                'midtrans_payment_type'    => $paymentType,
+                'midtrans_transaction_id'  => $transactionId,
+                'midtrans_order_id'        => $request->order_id,
+            ]);
+
+            // Create payment record (dedup)
+            $existingPayment = Payment::where('booking_id', $booking->id)
+                ->where('payment_status', Payment::STATUS_SUCCESS)
+                ->first();
+
+            if (!$existingPayment) {
+                Payment::create([
+                    'booking_id'     => $booking->id,
+                    'amount'         => $booking->total_amount,
+                    'payment_method' => $paymentType,
+                    'payment_status' => Payment::STATUS_SUCCESS,
+                    'transaction_id' => $transactionId,
+                    'midtrans_response' => $result ?: null,
+                    'paid_at'        => now(),
+                ]);
+            }
+
+            // Update room status
+            if ($booking->room) {
+                $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+            }
+
+            // Update tenant status
+            if ($booking->tenant) {
+                $booking->tenant->update([
+                    'status'  => Tenant::STATUS_ACTIVE,
+                    'room_id' => $booking->room_id,
+                ]);
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'success'  => true,
+                'redirect' => route('booking.success', $booking),
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Illuminate\Support\Facades\Log::error('handleSnapSuccess failed: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
      * Payment notification (webhook from Midtrans)
      */
     public function notification(Request $request)
     {
         $notification = $request->all();
-        
+
         if (empty($notification)) {
             return response()->json(['success' => false], 400);
         }
@@ -137,28 +293,60 @@ class PaymentController extends Controller
      */
     public function confirmation(Request $request, Booking $booking)
     {
+        if (!Auth::check()) {
+            return redirect()->route('login')->with('error', 'Silakan login untuk mengakses konfirmasi pembayaran.');
+        }
+
+        $tenant = Tenant::where('email', Auth::user()->email)->first();
+        if (!$tenant || $booking->tenant_id !== $tenant->id) {
+            abort(403, 'Unauthorized access to payment confirmation.');
+        }
+
+        // Cek jika booking sudah dibayar
+        if (in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+            return redirect()->route('booking.success', $booking)
+                ->with('info', 'Pembayaran sudah dikonfirmasi sebelumnya.');
+        }
+
+        // Jika request GET, tampilkan form konfirmasi
+        if ($request->isMethod('get')) {
+            $booking->load(['tenant', 'room']);
+            return view('frontend.payment.confirmation', compact('booking'));
+        }
+
+        // Jika request POST, proses konfirmasi pembayaran manual
         $validated = $request->validate([
             'payment_method' => 'required|string',
-            'transaction_id' => 'required|string',
-            'amount' => 'required|numeric',
+            'sender_name' => 'required|string|max:255',
+            'sender_account' => 'required|string|max:255',
+            'transfer_date' => 'required|date',
+            'proof_image' => 'nullable|image|max:2048',
+            'notes' => 'nullable|string',
         ]);
 
         try {
             DB::beginTransaction();
 
-            // Verify amount matches
-            if ($validated['amount'] != $booking->total_amount) {
-                return redirect()->back()
-                    ->with('error', 'Jumlah pembayaran tidak sesuai.');
+            $proofPath = null;
+            if ($request->hasFile('proof_image')) {
+                $proofPath = $request->file('proof_image')->store('payment_proofs', 'public');
             }
 
-            // Create payment record
+            $transactionId = 'MANUAL-' . strtoupper(\Illuminate\Support\Str::random(10));
+
             Payment::create([
                 'booking_id' => $booking->id,
-                'amount' => $validated['amount'],
+                'amount' => $booking->total_amount,
                 'payment_method' => $validated['payment_method'],
                 'payment_status' => Payment::STATUS_SUCCESS,
-                'transaction_id' => $validated['transaction_id'],
+                'transaction_id' => $transactionId,
+                'midtrans_response' => [
+                    'sender_name' => $validated['sender_name'],
+                    'sender_account' => $validated['sender_account'],
+                    'transfer_date' => $validated['transfer_date'],
+                    'proof_image' => $proofPath,
+                    'notes' => $validated['notes'] ?? null,
+                ],
                 'paid_at' => now(),
             ]);
 
@@ -169,20 +357,26 @@ class PaymentController extends Controller
             ]);
 
             // Update room status
-            $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+            if ($booking->room) {
+                $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+            }
 
-            // Update tenant status
-            $booking->tenant->update(['status' => Tenant::STATUS_ACTIVE]);
+            // Update tenant status dan room
+            if ($booking->tenant) {
+                $booking->tenant->update([
+                    'status' => Tenant::STATUS_ACTIVE,
+                    'room_id' => $booking->room_id,
+                ]);
+            }
 
             DB::commit();
 
             return redirect()->route('booking.success', $booking)
                 ->with('success', 'Konfirmasi pembayaran berhasil! Selamat, Anda resmi menjadi penghuni Subali House.');
-
         } catch (\Exception $e) {
             DB::rollBack();
             return redirect()->back()
-                ->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
+                ->with('error', 'Terjadi kesalahan: ' . $e->getMessage())->withInput();
         }
     }
 
@@ -237,22 +431,33 @@ class PaymentController extends Controller
 
             // Update booking
             $booking = $payment->booking;
+            if (!$booking) {
+                DB::rollBack();
+                return redirect()->back()->with('error', 'Booking terkait tidak ditemukan.');
+            }
+
             $booking->update([
                 'payment_status' => Booking::PAYMENT_PAID,
                 'payment_date' => now(),
             ]);
 
             // Update room
-            $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+            if ($booking->room) {
+                $booking->room->update(['status' => Room::STATUS_OCCUPIED]);
+            }
 
             // Update tenant
-            $booking->tenant->update(['status' => Tenant::STATUS_ACTIVE]);
+            if ($booking->tenant) {
+                $booking->tenant->update([
+                    'status' => Tenant::STATUS_ACTIVE,
+                    'room_id' => $booking->room_id,
+                ]);
+            }
 
             DB::commit();
 
             return redirect()->back()
                 ->with('success', 'Pembayaran berhasil dikonfirmasi.');
-
         } catch (\Exception $e) {
             DB::rollBack();
             return redirect()->back()
@@ -274,15 +479,16 @@ class PaymentController extends Controller
 
             // Update booking
             $booking = $payment->booking;
-            $booking->update([
-                'payment_status' => Booking::PAYMENT_PENDING,
-            ]);
+            if ($booking) {
+                $booking->update([
+                    'payment_status' => Booking::PAYMENT_PENDING,
+                ]);
+            }
 
             DB::commit();
 
             return redirect()->back()
                 ->with('success', 'Pembayaran berhasil ditolak.');
-
         } catch (\Exception $e) {
             DB::rollBack();
             return redirect()->back()
@@ -291,20 +497,67 @@ class PaymentController extends Controller
     }
 
     /**
- * Process payment
- */
-public function process(Request $request, Booking $booking)
-{
-    // Simulate payment success
-    $booking->update([
-        'payment_status' => 'paid',
-        'payment_date' => Carbon::now(),
-    ]);
-    
-    // Update room status
-    $booking->room->update(['status' => 'occupied']);
-    
-    // Redirect ke halaman success
-    return redirect()->route('user.bookings')->with('success', 'Pembayaran berhasil! Kamar telah aktif.');
-}
+     * Process payment (manual/simulation)
+     */
+    public function process(Request $request, Booking $booking)
+    {
+        if (!Auth::check()) {
+            return redirect()->route('login')->with('error', 'Silakan login untuk mengakses pembayaran.');
+        }
+
+        $tenant = Tenant::where('email', Auth::user()->email)->first();
+        if (!$tenant || $booking->tenant_id !== $tenant->id) {
+            abort(403, 'Unauthorized access to payment processing.');
+        }
+
+        // Cek jika booking sudah dibayar (hindari duplikat)
+        if (in_array($booking->payment_status, ['paid', 'success', 'settlement', 'capture'])) {
+            return redirect()->route('user.bookings')->with('info', 'Pembayaran sudah dikonfirmasi sebelumnya.');
+        }
+
+        DB::beginTransaction();
+        try {
+            // Update booking
+            $booking->update([
+                'payment_status' => 'paid',
+                'payment_date' => Carbon::now(),
+            ]);
+
+            // Buat payment record (hanya jika belum ada untuk booking ini)
+            $existingPayment = Payment::where('booking_id', $booking->id)
+                ->where('payment_status', Payment::STATUS_SUCCESS)
+                ->first();
+
+            if (!$existingPayment) {
+                Payment::create([
+                    'booking_id' => $booking->id,
+                    'amount' => $booking->total_amount,
+                    'payment_method' => $booking->payment_method ?? 'manual',
+                    'payment_status' => Payment::STATUS_SUCCESS,
+                    'transaction_id' => 'MANUAL-' . $booking->id . '-' . time(),
+                    'paid_at' => now(),
+                ]);
+            }
+
+            // Update room status
+            if ($booking->room) {
+                $booking->room->update(['status' => 'occupied']);
+            }
+
+            // Update tenant status dan room
+            if ($booking->tenant) {
+                $booking->tenant->update([
+                    'status' => 'active',
+                    'room_id' => $booking->room_id,
+                ]);
+            }
+
+            DB::commit();
+
+            return redirect()->route('user.bookings')->with('success', 'Pembayaran berhasil! Kamar telah aktif.');
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return redirect()->back()->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
+        }
+    }
 }
