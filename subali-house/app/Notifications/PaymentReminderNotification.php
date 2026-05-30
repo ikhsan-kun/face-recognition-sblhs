@@ -11,11 +11,11 @@ class PaymentReminderNotification extends Notification
 {
     use Queueable;
 
-    protected $rental;
+    protected $booking;
 
-    public function __construct($rental)
+    public function __construct($booking)
     {
-        $this->rental = $rental;
+        $this->booking = $booking;
     }
 
     public function via($notifiable)
@@ -25,18 +25,20 @@ class PaymentReminderNotification extends Notification
 
     public function toArray($notifiable)
     {
-        $daysLeft = $this->rental->daysRemaining();
+        $daysLeft = $this->booking?->daysRemaining() ?? 0;
+        $roomNumber = $this->booking?->room?->room_number ?? 'kamar';
+
         return [
             'title' => 'Reminder Pembayaran',
-            'message' => "Masa sewa kamar {$this->rental->room->room_number} akan berakhir dalam {$daysLeft} hari. Segera lakukan pembayaran untuk memperpanjang sewa.",
-            'rental_id' => $this->rental->id,
+            'message' => "Masa sewa kamar {$roomNumber} akan berakhir dalam {$daysLeft} hari. Segera lakukan pembayaran untuk memperpanjang sewa.",
+            'booking_id' => $this->booking?->id,
             'days_left' => $daysLeft,
         ];
     }
 
     public function toWebPush($notifiable, $notification)
     {
-        $daysLeft = $this->rental->daysRemaining();
+        $daysLeft = $this->booking?->daysRemaining() ?? 0;
         return (new WebPushMessage)
             ->title('⚠️ Reminder Pembayaran')
             ->icon('/icon.png')

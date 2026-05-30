@@ -11,8 +11,18 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
+        // Daftarkan alias middleware
+        $middleware->alias([
+            'admin' => \App\Http\Middleware\AdminMiddleware::class,
+            'tenant' => \App\Http\Middleware\TenantMiddleware::class,
+        ]);
+
+        // Kecualikan route yang tidak membutuhkan CSRF (Midtrans webhook & IoT devices)
         $middleware->validateCsrfTokens(except: [
-            '/payment/notification',
+            'payment/notification',
+            'face/test-iot/verify',
+            'api/iot/*',
+            'api/v1/*',
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {

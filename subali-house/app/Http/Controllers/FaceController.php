@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\Tenant;
-use App\Models\Booking;
 use App\Services\DeepFaceService;
 use App\Services\AccessControlService;
 use Illuminate\Http\Request;
@@ -14,14 +13,19 @@ use Illuminate\Support\Facades\Log;
 class FaceController extends Controller
 {
     protected DeepFaceService $deepFace;
-    protected AccessControlService $accessControl;
 
-    public function __construct(
-        DeepFaceService $deepFace,
-        AccessControlService $accessControl
-    ) {
+    public function __construct(DeepFaceService $deepFace)
+    {
         $this->deepFace = $deepFace;
-        $this->accessControl = $accessControl;
+    }
+
+    /**
+     * Resolve AccessControlService secara lazy (on-demand) agar tidak
+     * menyebabkan DB query saat controller di-instantiate.
+     */
+    private function accessControl(): AccessControlService
+    {
+        return app(AccessControlService::class);
     }
 
     /**
@@ -38,12 +42,14 @@ class FaceController extends Controller
         }
 
         $hasRegisteredFace = !empty($tenant->face_encoding);
-        $hasValidPayment = $tenant->hasValidPayment();
+        $hasValidPayment   = $tenant->hasValidPayment();
+        $deepfaceAvailable = $this->deepFace->isServiceAvailable();
 
         return view('frontend.face.register', compact(
             'tenant',
             'hasRegisteredFace',
-            'hasValidPayment'
+            'hasValidPayment',
+            'deepfaceAvailable'
         ));
     }
 
@@ -52,12 +58,19 @@ class FaceController extends Controller
      */
     public function storeFace(Request $request)
     {
+        Log::info('storeFace dipanggil', ['user_id' => Auth::id()]);
+
+        if (!$this->deepFace->isServiceAvailable()) {
+            return redirect()->back()
+                ->with('error', 'Layanan face recognition tidak tersedia saat ini. Pastikan Python service berjalan di python/service.py.');
+        }
+
         $validated = $request->validate([
-            'photo' => 'required|image|mimes:jpeg,png,jpg|max:2048',
+            'photo' => 'required|image|mimes:jpeg,png,jpg|max:5120',
         ]);
 
         try {
-            $user = Auth::user();
+            $user   = Auth::user();
             $tenant = Tenant::where('email', $user->email)->first();
 
             if (!$tenant) {
@@ -65,27 +78,31 @@ class FaceController extends Controller
                     ->with('error', 'Data penghuni tidak ditemukan.');
             }
 
-            // Check if tenant has valid payment before registering face
+            // Cek pembayaran sebelum daftarkan wajah
             if (!$tenant->hasValidPayment()) {
                 return redirect()->back()
                     ->with('error', 'Anda harus menyelesaikan pembayaran terlebih dahulu sebelum mendaftarkan wajah.');
             }
 
-            // Register face using DeepFace
+            Log::info('Mendaftarkan wajah untuk tenant', ['tenant_id' => $tenant->id]);
+
+            // Daftarkan wajah via DeepFace
             $result = $this->deepFace->registerFace($tenant, $request->file('photo'));
 
+            Log::info('Hasil registerFace', ['result' => $result]);
+
             if ($result['success']) {
-                Log::info("Face registered for tenant: {$tenant->name}");
-                
-                return redirect()->route('profile')
+                return redirect()->route('face.register')
                     ->with('success', 'Wajah berhasil terdaftar! Sekarang Anda bisa mengakses pintu dengan wajah.');
             }
 
             return redirect()->back()
-                ->with('error', $result['message']);
+                ->with('error', $result['message'] ?? 'Gagal mendaftarkan wajah. Coba gunakan foto yang lebih jelas.');
 
         } catch (\Exception $e) {
-            Log::error("Face registration error: " . $e->getMessage());
+            Log::error('Face registration error: ' . $e->getMessage(), [
+                'trace' => $e->getTraceAsString(),
+            ]);
             return redirect()->back()
                 ->with('error', 'Terjadi kesalahan saat mendaftarkan wajah: ' . $e->getMessage());
         }
@@ -101,15 +118,15 @@ class FaceController extends Controller
         ]);
 
         try {
-            $result = $this->accessControl->verifyByFace($request->file('photo'));
+            $result = $this->accessControl()->verifyByFace($request->file('photo'));
 
             return response()->json($result);
         } catch (\Exception $e) {
-            Log::error("Face verification error: " . $e->getMessage());
+            Log::error('Face verification error: ' . $e->getMessage());
             return response()->json([
-                'success' => false,
+                'success'  => false,
                 'verified' => false,
-                'message' => 'Terjadi kesalahan saat verifikasi wajah.',
+                'message'  => 'Terjadi kesalahan saat verifikasi wajah.',
             ], 500);
         }
     }
@@ -119,11 +136,12 @@ class FaceController extends Controller
      */
     public function verifyPage()
     {
-        return view('frontend.face.verify');
+        $deepfaceAvailable = $this->deepFace->isServiceAvailable();
+        return view('frontend.face.verify', compact('deepfaceAvailable'));
     }
 
     /**
-     * Capture face from webcam
+     * Capture face from webcam (verifikasi via scan real-time)
      */
     public function capture(Request $request)
     {
@@ -146,11 +164,17 @@ class FaceController extends Controller
                 ], 400);
             }
 
-            // Save temporary image
+            if (!$this->deepFace->isServiceAvailable()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Layanan face recognition tidak tersedia saat ini. Pastikan Python service berjalan.',
+                ], 503);
+            }
+
+            // Simpan gambar sementara
             $tempFile = tempnam(sys_get_temp_dir(), 'face_') . '.jpg';
             file_put_contents($tempFile, $imageData);
 
-            // Create uploaded file instance
             $uploadedFile = new \Illuminate\Http\UploadedFile(
                 $tempFile,
                 'capture.jpg',
@@ -159,16 +183,20 @@ class FaceController extends Controller
                 true
             );
 
-            // Verify face
-            $result = $this->accessControl->verifyByFace($uploadedFile);
+            // Verifikasi wajah
+            $result = $this->accessControl()->verifyByFace($uploadedFile);
 
-            // Clean up temp file
             @unlink($tempFile);
 
-            return response()->json($result);
-
+            return response()->json([
+                'success'     => $result['success'] ?? false,
+                'found'       => $result['access_granted'] ?? false,
+                'tenant_name' => isset($result['tenant']) ? $result['tenant']->name : null,
+                'room_number' => (isset($result['tenant']) && $result['tenant']->room) ? $result['tenant']->room->room_number : null,
+                'message'     => $result['message'] ?? '',
+            ]);
         } catch (\Exception $e) {
-            Log::error("Face capture error: " . $e->getMessage());
+            Log::error('Face capture error: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => 'Terjadi kesalahan saat memproses wajah.',
@@ -183,18 +211,16 @@ class FaceController extends Controller
      */
     public function index(Request $request)
     {
-        $query = Tenant::whereNotNull('face_encoding')
-            ->where('status', Tenant::STATUS_ACTIVE);
+        $query = Tenant::with('room');
 
-        // Search
         if ($request->has('search') && $request->search) {
             $query->where(function ($q) use ($request) {
                 $q->where('name', 'like', '%' . $request->search . '%')
-                    ->orWhere('email', 'like', '%' . $request->search . '%');
+                  ->orWhere('email', 'like', '%' . $request->search . '%');
             });
         }
 
-        $tenants = $query->with('room')->orderBy('name')->paginate(20);
+        $tenants = $query->orderBy('name')->paginate(20);
 
         return view('admin.faces.index', compact('tenants'));
     }
@@ -204,7 +230,7 @@ class FaceController extends Controller
      */
     public function manage(Tenant $tenant)
     {
-        $tenant->load('room', 'bookings.currentBooking');
+        $tenant->load(['room', 'bookings']);
         $accessLogs = $tenant->accessLogs()
             ->orderBy('created_at', 'desc')
             ->limit(50)
@@ -223,28 +249,21 @@ class FaceController extends Controller
         ]);
 
         try {
-            // Delete old photo if exists
             if ($tenant->photo && Storage::disk('public')->exists($tenant->photo)) {
                 Storage::disk('public')->delete($tenant->photo);
             }
 
-            // Register new face
             $result = $this->deepFace->registerFace($tenant, $request->file('photo'));
 
             if ($result['success']) {
                 Log::info("Face retrained for tenant: {$tenant->name}");
-                
-                return redirect()->back()
-                    ->with('success', 'Wajah berhasil diperbarui!');
+                return redirect()->back()->with('success', 'Wajah berhasil diperbarui!');
             }
 
-            return redirect()->back()
-                ->with('error', $result['message']);
-
+            return redirect()->back()->with('error', $result['message']);
         } catch (\Exception $e) {
-            Log::error("Face retrain error: " . $e->getMessage());
-            return redirect()->back()
-                ->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
+            Log::error('Face retrain error: ' . $e->getMessage());
+            return redirect()->back()->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
         }
     }
 
@@ -254,26 +273,21 @@ class FaceController extends Controller
     public function destroyFace(Tenant $tenant)
     {
         try {
-            // Delete photo file
             if ($tenant->photo && Storage::disk('public')->exists($tenant->photo)) {
                 Storage::disk('public')->delete($tenant->photo);
             }
 
-            // Clear face encoding
             $tenant->update([
                 'face_encoding' => null,
-                'photo' => null,
+                'photo'         => null,
             ]);
 
             Log::info("Face deleted for tenant: {$tenant->name}");
 
-            return redirect()->back()
-                ->with('success', 'Data wajah berhasil dihapus.');
-
+            return redirect()->back()->with('success', 'Data wajah berhasil dihapus.');
         } catch (\Exception $e) {
-            Log::error("Face delete error: " . $e->getMessage());
-            return redirect()->back()
-                ->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
+            Log::error('Face delete error: ' . $e->getMessage());
+            return redirect()->back()->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
         }
     }
 
@@ -288,7 +302,6 @@ class FaceController extends Controller
 
         try {
             $result = $this->deepFace->findMatchingTenant($request->file('photo'));
-
             return response()->json($result);
         } catch (\Exception $e) {
             return response()->json([
@@ -309,7 +322,6 @@ class FaceController extends Controller
 
         try {
             $result = $this->deepFace->detectFace($request->file('photo'));
-
             return response()->json($result);
         } catch (\Exception $e) {
             return response()->json([

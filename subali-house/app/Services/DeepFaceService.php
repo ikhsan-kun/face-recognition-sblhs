@@ -72,7 +72,7 @@ class DeepFaceService
                 Storage::disk('public')->delete($path);
                 $msg = $response->json('message') ?? 'Tidak dapat mengekstrak fitur wajah.';
                 Log::warning("DeepFace /represent gagal: {$msg}");
-                return ['success' => false, 'message' => 'Wajah tidak terdeteksi. Gunakan foto yang jelas.'];
+                return ['success' => false, 'message' => $msg];
             }
 
             $embedding = $response->json('embedding');
@@ -167,10 +167,10 @@ class DeepFaceService
             $tempFullPath = Storage::disk('public')->path($tempPath);
             $b64New       = base64_encode(file_get_contents($tempFullPath));
 
-            // Ambil semua tenant aktif yang sudah mendaftarkan wajah
+            // Ambil semua tenant aktif/pending yang sudah mendaftarkan wajah
             $tenants = Tenant::whereNotNull('face_encoding')
                 ->whereNotNull('photo')
-                ->where('status', 'active')
+                ->whereIn('status', [Tenant::STATUS_ACTIVE, Tenant::STATUS_PENDING])
                 ->get();
 
             if ($tenants->isEmpty()) {

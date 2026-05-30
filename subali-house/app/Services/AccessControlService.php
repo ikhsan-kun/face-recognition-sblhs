@@ -12,11 +12,11 @@ class AccessControlService
 {
     private DeepFaceService $deepFaceService;
     private ?DeviceConfig $doorController = null;
+    private bool $doorControllerLoaded = false;
 
     public function __construct(DeepFaceService $deepFaceService)
     {
         $this->deepFaceService = $deepFaceService;
-        $this->loadDoorController();
     }
 
     /**
@@ -24,9 +24,19 @@ class AccessControlService
      */
     private function loadDoorController(): void
     {
-        $this->doorController = DeviceConfig::where('device_type', DeviceConfig::TYPE_DOOR_CONTROLLER)
-            ->where('status', DeviceConfig::STATUS_ACTIVE)
-            ->first();
+        if ($this->doorControllerLoaded) {
+            return;
+        }
+
+        try {
+            $this->doorController = DeviceConfig::where('device_type', DeviceConfig::TYPE_DOOR_CONTROLLER)
+                ->where('status', '!=', DeviceConfig::STATUS_INACTIVE)
+                ->first();
+        } catch (\Exception $e) {
+            Log::warning('Failed to load door controller: ' . $e->getMessage());
+        }
+
+        $this->doorControllerLoaded = true;
     }
 
     /**
@@ -37,7 +47,7 @@ class AccessControlService
         try {
             // Find tenant by RFID code
             $tenant = Tenant::where('rfid_code', $rfidCode)
-                ->where('status', Tenant::STATUS_ACTIVE)
+                ->whereIn('status', [Tenant::STATUS_ACTIVE, Tenant::STATUS_PENDING])
                 ->first();
 
             // Log access attempt
@@ -74,6 +84,11 @@ class AccessControlService
                     'tenant' => $tenant,
                     'log_id' => $accessLog->id,
                 ];
+            }
+
+            // Auto-activate pending tenant since they have a valid payment
+            if ($tenant->status === Tenant::STATUS_PENDING) {
+                $tenant->update(['status' => Tenant::STATUS_ACTIVE]);
             }
 
             // Grant access
@@ -155,6 +170,11 @@ class AccessControlService
                 ];
             }
 
+            // Auto-activate pending tenant since they have a valid payment
+            if ($tenant->status === Tenant::STATUS_PENDING) {
+                $tenant->update(['status' => Tenant::STATUS_ACTIVE]);
+            }
+
             // Grant access
             $this->unlockDoor();
 
@@ -203,14 +223,14 @@ class AccessControlService
                 if ($accessLog) {
                     $accessLog->update([
                         'access_method' => AccessLog::METHOD_BOTH,
-                        'notes' => $faceResult['found']
+                        'notes' => $faceResult['access_granted']
                             ? 'RFID and Face verified'
                             : 'RFID verified but Face not recognized',
                     ]);
                 }
             }
 
-            if (!$faceResult['found']) {
+            if (!$faceResult['access_granted']) {
                 // Lock door if face doesn't match
                 $this->lockDoor();
 
@@ -244,6 +264,7 @@ class AccessControlService
      */
     public function unlockDoor(int $duration = 5): bool
     {
+        $this->loadDoorController();
         if (!$this->doorController) {
             Log::warning('No door controller configured');
             return false;
@@ -273,6 +294,7 @@ class AccessControlService
      */
     public function lockDoor(): bool
     {
+        $this->loadDoorController();
         if (!$this->doorController) {
             Log::warning('No door controller configured');
             return false;
@@ -300,6 +322,7 @@ class AccessControlService
      */
     public function getDoorStatus(): array
     {
+        $this->loadDoorController();
         if (!$this->doorController) {
             return [
                 'success' => false,
@@ -475,6 +498,7 @@ class AccessControlService
      */
     public function testConnection(): array
     {
+        $this->loadDoorController();
         if (!$this->doorController) {
             return [
                 'success' => false,
@@ -488,7 +512,7 @@ class AccessControlService
 
             if ($response->successful()) {
                 $this->doorController->last_online = now();
-                $this->doorController->status = DeviceConfig::STATUS_ONLINE;
+                $this->doorController->status = DeviceConfig::STATUS_ACTIVE;
                 $this->doorController->save();
 
                 return [
@@ -503,9 +527,6 @@ class AccessControlService
                 'message' => 'Device not responding',
             ];
         } catch (\Exception $e) {
-            $this->doorController->status = DeviceConfig::STATUS_OFFLINE;
-            $this->doorController->save();
-
             return [
                 'success' => false,
                 'message' => 'Connection failed: ' . $e->getMessage(),

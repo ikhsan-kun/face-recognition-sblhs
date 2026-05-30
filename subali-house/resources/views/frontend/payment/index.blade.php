@@ -183,58 +183,112 @@
 @endsection
 
 @push('scripts')
-<!-- Masukkan script Midtrans Snap -->
+<!-- Midtrans Snap SDK -->
 <script src="{{ config('services.midtrans.is_production') ? 'https://app.midtrans.com/snap/snap.js' : 'https://app.sandbox.midtrans.com/snap/snap.js' }}" data-client-key="{{ $midtransClientKey }}"></script>
 
 <script>
+    const CSRF_TOKEN   = '{{ csrf_token() }}';
+    const BOOKING_ID   = {{ $booking->id }};
+    const SUCCESS_ENDPOINT = '{{ route("payment.snap-success") }}';
+    const CALLBACK_URL = '{{ route("payment.callback") }}';
+
+    // Loading overlay
+    function showOverlay(msg) {
+        let el = document.getElementById('pay-overlay');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'pay-overlay';
+            el.style.cssText = 'position:fixed;inset:0;background:rgba(13,59,102,.65);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:9999;color:#fff;gap:16px;font-size:18px;font-weight:700;';
+            el.innerHTML = '<div class="spinner-border text-light" style="width:48px;height:48px;"></div><div id="pay-overlay-msg"></div>';
+            document.body.appendChild(el);
+        }
+        document.getElementById('pay-overlay-msg').textContent = msg || 'Memproses pembayaran…';
+        el.style.display = 'flex';
+    }
+    function hideOverlay() {
+        const el = document.getElementById('pay-overlay');
+        if (el) el.style.display = 'none';
+    }
+
+    async function markPaymentSuccess(orderId, result) {
+        showOverlay('Menyimpan status pembayaran…');
+        try {
+            const res = await fetch(SUCCESS_ENDPOINT, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': CSRF_TOKEN,
+                    'Accept': 'application/json',
+                },
+                body: JSON.stringify({
+                    booking_id: BOOKING_ID,
+                    order_id:   orderId,
+                    result:     result,
+                }),
+            });
+            const data = await res.json();
+            if (data.success && data.redirect) {
+                window.location.href = data.redirect;
+            } else {
+                // Fallback: go to callback so server can re-check
+                window.location.href = CALLBACK_URL + '?order_id=' + orderId;
+            }
+        } catch (e) {
+            console.error('markPaymentSuccess error:', e);
+            window.location.href = CALLBACK_URL + '?order_id=' + orderId;
+        }
+    }
+
     document.getElementById('pay-button').onclick = async function () {
         const payBtn = this;
         payBtn.disabled = true;
-        payBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Memuat...';
+        payBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Memuat…';
+        showOverlay('Menghubungi Midtrans…');
 
         try {
-            // Minta Snap Token ke server kita
             const response = await fetch('{{ route("payment.snap-token", $booking) }}', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRF-TOKEN': '{{ csrf_token() }}'
-                }
+                    'X-CSRF-TOKEN': CSRF_TOKEN,
+                },
             });
 
             const data = await response.json();
+            hideOverlay();
 
             if (data.success && data.token) {
-                // Panggil popup Midtrans
                 snap.pay(data.token, {
                     onSuccess: function (result) {
-                        // Pembayaran sukses, arahkan ke callback
-                        window.location.href = "{{ route('payment.callback') }}?order_id=" + data.order_id;
+                        // Immediately persist success to DB without relying on webhook
+                        markPaymentSuccess(data.order_id, result);
                     },
                     onPending: function (result) {
-                        // Menunggu pembayaran
-                        window.location.href = "{{ route('payment.callback') }}?order_id=" + data.order_id;
+                        // Pending: let callback page show info
+                        window.location.href = CALLBACK_URL + '?order_id=' + data.order_id;
                     },
                     onError: function (result) {
-                        alert("Terjadi kesalahan pada pembayaran!");
+                        hideOverlay();
+                        alert('Terjadi kesalahan pada pembayaran. Silakan coba lagi.');
                         payBtn.disabled = false;
                         payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
                     },
                     onClose: function () {
-                        // User menutup popup tanpa membayar
-                        alert("Anda menutup popup sebelum menyelesaikan pembayaran.");
+                        hideOverlay();
                         payBtn.disabled = false;
                         payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
-                    }
+                    },
                 });
             } else {
-                alert("Gagal mendapatkan token pembayaran: " + (data.message || 'Error tidak diketahui'));
+                hideOverlay();
+                alert('Gagal mendapatkan token pembayaran: ' + (data.message || 'Error tidak diketahui'));
                 payBtn.disabled = false;
                 payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
             }
         } catch (err) {
             console.error(err);
-            alert("Gagal terhubung ke server pembayaran.");
+            hideOverlay();
+            alert('Gagal terhubung ke server pembayaran.');
             payBtn.disabled = false;
             payBtn.innerHTML = '<i class="bi bi-credit-card"></i> Bayar Sekarang';
         }

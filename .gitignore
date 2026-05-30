@@ -1,0 +1,16 @@
+# Python Virtual Environment
+python/env/
+python/__pycache__/
+python/*.pyc
+python/db.sqlite3
+python/.env
+
+# Laravel files (already handled inside subali-house/.gitignore but good to declare if needed)
+subali-house/.env
+subali-house/storage/*.key
+subali-house/vendor/
+subali-house/node_modules/
+subali-house/public/storage
+subali-house/.phpunit.result.cache
+subali-house/public/hot
+subali-house/public/build

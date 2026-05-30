@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
-use App\Models\Rental;
+use App\Models\Booking;
 use App\Notifications\PaymentReminderNotification;
 
 class SendPaymentReminders extends Command
@@ -14,15 +14,17 @@ class SendPaymentReminders extends Command
     public function handle()
     {
         // Kirim reminder 7 hari sebelum jatuh tempo
-        $rentals = Rental::where('status', 'active')
+        $bookings = Booking::whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
             ->whereDate('end_date', now()->addDays(7))
-            ->with('user')
+            ->with(['room', 'tenant.user'])
             ->get();
 
-        foreach ($rentals as $rental) {
-            $rental->user->notify(new PaymentReminderNotification($rental));
+        foreach ($bookings as $booking) {
+            if ($booking->tenant?->user) {
+                $booking->tenant->user->notify(new PaymentReminderNotification($booking));
+            }
         }
 
-        $this->info("Sent {$rentals->count()} payment reminders");
+        $this->info("Sent {$bookings->count()} payment reminders");
     }
 }

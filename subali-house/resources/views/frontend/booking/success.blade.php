@@ -18,9 +18,9 @@
         $tenant = \App\Models\Tenant::find($booking->tenant_id);
     }
 
-    $roomNumberText = $room->room_number ?? ($successData['room_number'] ?? '');
+    $nomorKartu = $room->room_number ?? ($successData['room_number'] ?? '');
 
-    preg_match('/\d+/', $roomNumberText, $roomMatch);
+    preg_match('/\d+/', $nomorKartu, $roomMatch);
     $nomorKamar = $roomMatch[0] ?? null;
 
     if (!$nomorKamar && !empty($successData['room_id'])) {
@@ -38,8 +38,9 @@
     $nomorKamar = $nomorKamar ?? '1';
     $namaKamar = 'Kamar ' . $nomorKamar;
 
-    $nomorKartu = $nomorKamar;
-    $nomorKartuText = 'Nomor Kartu Anda ' . $nomorKartu;
+    // Gunakan rfid_code sebagai identifier utama kartu akses
+    $rfidCode = $tenant->rfid_code ?? $tenant->rfid_uid ?? null;
+    $nomorKartuText = $rfidCode ? $rfidCode : ('Nomor Kartu ' . ($tenant->access_card_number ?? $nomorKamar));
 
     $startDate = $booking->start_date ?? ($successData['start_date'] ?? now()->toDateString());
     $endDate = $booking->end_date ?? ($successData['end_date'] ?? now()->addMonth()->toDateString());
@@ -263,6 +264,18 @@
             </div>
 
             <div class="success-body">
+                @if(session('success'))
+                    <div class="alert alert-success d-flex align-items-center gap-2 mb-4" role="alert">
+                        <i class="bi bi-check-circle-fill fs-5"></i>
+                        <span>{{ session('success') }}</span>
+                    </div>
+                @endif
+                @if(session('info'))
+                    <div class="alert alert-info d-flex align-items-center gap-2 mb-4" role="alert">
+                        <i class="bi bi-info-circle-fill fs-5"></i>
+                        <span>{{ session('info') }}</span>
+                    </div>
+                @endif
                 <div class="row g-3">
                     <div class="col-md-6">
                         <div class="info-box">
@@ -270,16 +283,23 @@
                                 <i class="bi bi-credit-card"></i>
                             </div>
 
-                            <div class="info-title">Nomor Kartu Anda</div>
+                            <div class="info-title">Kartu Akses RFID</div>
 
-                            <p class="info-text">
-                                Silakan ke pemilik kost untuk mengambil kartu akses masuk.
-                            </p>
-
-                            <div class="card-number">
-                                <i class="bi bi-credit-card-2-front"></i>
-                                {{ $nomorKartuText }}
-                            </div>
+                            @if($rfidCode)
+                                <p class="info-text">
+                                    Kartu RFID Anda sudah terdaftar dan siap digunakan untuk akses masuk kamar.
+                                </p>
+                                <div class="card-number mb-2">
+                                    <i class="bi bi-credit-card-fill"></i>
+                                    {{ $rfidCode }}
+                                </div>
+                                <span class="badge bg-success" style="font-size:12px;"><i class="bi bi-check-circle-fill"></i> RFID Aktif</span>
+                            @else
+                                <p class="info-text">
+                                    RFID belum ditetapkan. Admin akan segera mengassign kartu RFID untuk akses pintu Anda.
+                                </p>
+                                <span class="badge bg-warning text-dark" style="font-size:12px;"><i class="bi bi-clock"></i> Menunggu Admin</span>
+                            @endif
                         </div>
                     </div>
 

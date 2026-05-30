@@ -14,6 +14,8 @@
     $bookingName = old('name', Auth::user()->name ?? '');
     $bookingEmail = old('email', Auth::user()->email ?? '');
     $bookingPhone = old('phone', $authTenant->phone ?? Auth::user()->phone ?? 'Belum diisi');
+
+    $activeBooking = $activeBooking ?? null;
 @endphp
 
 <style>
@@ -43,6 +45,15 @@
     .btn-main:hover{background:#092c4c;color:#fff}
     .btn-back{background:#fff;border:1px solid var(--line);color:var(--nav);border-radius:999px;font-weight:850;padding:12px 22px;text-decoration:none}
     .btn-back:hover{background:var(--soft);color:var(--nav)}
+
+    .active-booking-alert{background:linear-gradient(135deg,#fff7ed,#fef3c7);border:2px solid #f59e0b;border-radius:24px;padding:32px;box-shadow:0 16px 45px rgba(245,158,11,.12);text-align:center}
+    .active-booking-alert .alert-icon{font-size:4rem;color:#f59e0b;margin-bottom:16px;display:block}
+    .active-booking-alert h3{color:#92400e;font-weight:900;margin-bottom:12px}
+    .active-booking-alert p{color:#78350f;font-size:15px;margin-bottom:8px}
+    .active-booking-alert .room-badge{display:inline-block;background:#f59e0b;color:#fff;border-radius:999px;padding:8px 24px;font-weight:800;font-size:18px;margin:12px 0}
+    .active-booking-alert .expiry-info{background:rgba(255,255,255,.7);border-radius:14px;padding:14px 20px;display:inline-block;margin:12px 0;font-weight:700;color:#92400e}
+    .active-booking-alert .btn-my-bookings{background:#0d3b66;border:none;color:#fff;border-radius:999px;font-weight:800;padding:12px 28px;text-decoration:none;display:inline-block;margin-top:16px;transition:.2s}
+    .active-booking-alert .btn-my-bookings:hover{background:#092c4c;color:#fff;transform:translateY(-1px)}
 </style>
 
 <div class="booking-page">
@@ -50,7 +61,9 @@
         <div class="booking-head">
             <h2 class="booking-title"><i class="bi bi-calendar-plus"></i> Form Pemesanan Kamar</h2>
             <p class="booking-desc">
-                @if($selectedRoom)
+                @if($activeBooking)
+                    Anda sudah memiliki kamar aktif. Tidak bisa memesan kamar lain sampai masa sewa habis.
+                @elseif($selectedRoom)
                     Anda sedang memesan <strong>{{ $selectedRoom->room_number }}</strong>. Kamar sudah otomatis terisi dari halaman kamar.
                 @else
                     Pilih kamar yang ingin dipesan lalu isi data pemesanan.
@@ -58,9 +71,38 @@
             </p>
         </div>
 
+        @if($activeBooking)
+            <div class="active-booking-alert">
+                <i class="bi bi-house-lock-fill alert-icon"></i>
+                <h3><i class="bi bi-exclamation-triangle-fill"></i> Anda Sudah Memiliki Kamar Aktif</h3>
+                <p>Anda hanya dapat memesan satu kamar pada satu waktu. Silakan tunggu masa sewa berakhir untuk memesan kamar baru.</p>
+
+                <div class="room-badge">
+                    <i class="bi bi-door-open-fill"></i> Kamar {{ $activeBooking->room->room_number ?? '-' }}
+                </div>
+
+                <div class="expiry-info">
+                    <i class="bi bi-calendar-event"></i>
+                    Masa sewa berakhir: <strong>{{ $activeBooking->end_date ? $activeBooking->end_date->format('d/m/Y') : 'Tidak terbatas' }}</strong>
+                </div>
+
+                <br>
+
+                <a href="{{ route('user.bookings') }}" class="btn-my-bookings">
+                    <i class="bi bi-calendar-check"></i> Lihat Pemesanan Saya
+                </a>
+            </div>
+        @else
+
         @if($errors->any())
             <div class="alert alert-danger">
                 <i class="bi bi-exclamation-triangle"></i> {{ $errors->first() }}
+            </div>
+        @endif
+
+        @if(session('error'))
+            <div class="alert alert-danger" style="border-radius:16px;border:1px solid rgba(220,38,38,.2);">
+                <i class="bi bi-exclamation-triangle-fill"></i> {{ session('error') }}
             </div>
         @endif
 
@@ -204,9 +246,12 @@
                 </div>
             </div>
         </form>
+
+        @endif {{-- end @else (no active booking) --}}
     </div>
 </div>
 
+@if(!$activeBooking)
 <script>
     const selectedRoomName = @json($selectedRoom->room_number ?? null);
     let roomPrice = {{ (int) $selectedPrice }};
@@ -290,4 +335,5 @@
 
     updateSummary();
 </script>
+@endif
 @endsection

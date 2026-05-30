@@ -10,7 +10,6 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Booking extends Model
 {
     use HasFactory;
-
     protected $fillable = [
         'tenant_id',
         'room_id',
@@ -20,6 +19,8 @@ class Booking extends Model
         'duration_months',
         'total_amount',
         'payment_status',
+        'payment_method',
+        'status',
         'midtrans_order_id',
         'midtrans_payment_type',
         'midtrans_transaction_id',
@@ -95,5 +96,22 @@ class Booking extends Model
             return PHP_INT_MAX;
         }
         return max(0, now()->diffInDays($this->end_date));
+    }
+
+    public function daysRemaining(): int
+    {
+        return $this->getRemainingDays();
+    }
+
+    /**
+     * Scope: Active bookings (paid & not expired)
+     */
+    public function scopeActive($query)
+    {
+        return $query->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
+            ->where(function ($q) {
+                $q->whereNull('end_date')
+                    ->orWhereDate('end_date', '>=', now());
+            });
     }
 }

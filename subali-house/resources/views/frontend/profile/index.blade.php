@@ -49,6 +49,28 @@
         <h2 class="profile-title"><i class="bi bi-person"></i> Profil Saya</h2>
     </div>
 
+    {{-- Flash Messages --}}
+    @if(session('success'))
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            <i class="bi bi-check-circle"></i> {{ session('success') }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    @endif
+
+    @if(session('error'))
+        <div class="alert alert-danger alert-dismissible fade show" role="alert">
+            <i class="bi bi-exclamation-triangle"></i> {{ session('error') }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    @endif
+
+    @if(session('info'))
+        <div class="alert alert-info alert-dismissible fade show" role="alert">
+            <i class="bi bi-info-circle"></i> {{ session('info') }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    @endif
+
     @if($errors->any())
         <div class="alert alert-danger alert-dismissible fade show" role="alert">
             <i class="bi bi-exclamation-triangle"></i> {{ $errors->first() }}
@@ -57,6 +79,7 @@
     @endif
 
     <div class="row">
+        {{-- LEFT COLUMN: Photo & status --}}
         <div class="col-lg-4">
             <div class="card profile-card mb-4">
                 <div class="card-body text-center">
@@ -69,10 +92,47 @@
                     @endif
 
                     <h4 class="fw-bold">{{ $tenant->name }}</h4>
-                    <p class="text-muted">{{ $tenant->email }}</p>
+                    <p class="text-muted mb-1">{{ $tenant->email }}</p>
+
+                    <span class="badge rounded-pill px-3 py-2 mb-3
+                        {{ $tenant->status === 'active' ? 'bg-success' : ($tenant->status === 'pending' ? 'bg-warning text-dark' : 'bg-secondary') }}">
+                        {{ ucfirst($tenant->status) }}
+                    </span>
 
                     <hr>
 
+                    {{-- Face status --}}
+                    @if(!empty($tenant->face_encoding))
+                        <div class="alert alert-success py-2 small mb-2">
+                            <i class="bi bi-person-check-fill"></i> Wajah sudah terdaftar
+                        </div>
+                        <a href="{{ route('face.register') }}" class="btn btn-sm btn-outline-secondary rounded-pill mb-2 w-100">
+                            <i class="bi bi-arrow-repeat"></i> Daftarkan Ulang Wajah
+                        </a>
+                    @else
+                        <div class="alert alert-warning py-2 small mb-2">
+                            <i class="bi bi-person-x"></i> Wajah belum terdaftar
+                        </div>
+                        <a href="{{ route('face.register') }}" class="btn btn-outline-primary rounded-pill mb-2 w-100">
+                            <i class="bi bi-person-bounding-box"></i> Daftarkan Wajah
+                        </a>
+                    @endif
+
+                    {{-- RFID status --}}
+                    @if(!empty($tenant->rfid_code))
+                        <div class="alert alert-success py-2 small mb-0">
+                            <i class="bi bi-credit-card-fill"></i> RFID: <strong>{{ $tenant->rfid_code }}</strong>
+                        </div>
+                    @else
+                        <div class="alert alert-secondary py-2 small mb-0">
+                            <i class="bi bi-credit-card"></i> RFID belum terdaftar
+                        </div>
+                    @endif
+
+                    {{-- Profile photo upload — only shown when NO face is registered
+                         to avoid overwriting the face recognition reference photo --}}
+                    @if(empty($tenant->face_encoding))
+                    <hr>
                     <form action="{{ route('profile.photo') }}" method="POST" enctype="multipart/form-data" class="text-start">
                         @csrf
                         <label class="form-label">Ganti Foto Profil</label>
@@ -81,10 +141,19 @@
                             <i class="bi bi-camera"></i> Simpan Foto
                         </button>
                     </form>
+                    @else
+                    <hr>
+                    <p class="small text-muted mb-0">
+                        <i class="bi bi-info-circle"></i>
+                        Foto profil diambil dari pendaftaran wajah.
+                        Untuk mengganti, daftarkan ulang wajah Anda.
+                    </p>
+                    @endif
                 </div>
             </div>
         </div>
 
+        {{-- RIGHT COLUMN: Edit profile & change password --}}
         <div class="col-lg-8">
             <div class="card profile-card mb-4">
                 <div class="card-header">
@@ -117,38 +186,46 @@
 
                             <div class="col-md-6 mb-3">
                                 <label class="form-label">Alamat</label>
-                                <textarea name="address" class="form-control" rows="1">{{ old('address', $tenant->address) }}</textarea>
+                                <textarea name="address" class="form-control" rows="2">{{ old('address', $tenant->address) }}</textarea>
                             </div>
                         </div>
 
                         <button type="submit" class="btn btn-main">
-                            <i class="bi bi-check"></i> Simpan Perubahan
+                            <i class="bi bi-check-lg"></i> Simpan Perubahan
                         </button>
                     </form>
                 </div>
             </div>
 
+            {{-- Change Password --}}
             <div class="card profile-card">
                 <div class="card-header">
                     <h5 class="mb-0"><i class="bi bi-key"></i> Ubah Password</h5>
                 </div>
 
                 <div class="card-body">
-                    <form action="#" method="POST">
+                    <form action="{{ route('profile.password') }}" method="POST">
                         @csrf
+                        @method('PUT')
 
                         <div class="mb-3">
                             <label class="form-label">Password Lama</label>
-                            <input type="password" name="current_password" class="form-control" required>
+                            <input type="password" name="current_password" class="form-control" required autocomplete="current-password">
                         </div>
 
                         <div class="mb-3">
                             <label class="form-label">Password Baru</label>
-                            <input type="password" name="password" class="form-control" required>
+                            <input type="password" name="password" class="form-control" minlength="8" required autocomplete="new-password">
+                            <small class="text-muted">Minimal 8 karakter</small>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label">Konfirmasi Password Baru</label>
+                            <input type="password" name="password_confirmation" class="form-control" minlength="8" required autocomplete="new-password">
                         </div>
 
                         <button type="submit" class="btn btn-main">
-                            <i class="bi bi-key"></i> Ubah Password
+                            <i class="bi bi-key-fill"></i> Ubah Password
                         </button>
                     </form>
                 </div>

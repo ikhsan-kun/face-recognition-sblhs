@@ -32,14 +32,11 @@ class DashboardController extends Controller
     if ($tenant) {
         $currentBooking = Booking::with(['room', 'tenant'])
             ->where('tenant_id', $tenant->id)
-            ->whereIn('payment_status', ['paid', 'success', 'settlement'])
+            ->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
             ->whereDate('start_date', '<=', now())
             ->where(function ($query) {
                 $query->whereNull('end_date')
                     ->orWhereDate('end_date', '>=', now());
-            })
-            ->whereHas('room', function ($query) {
-                $query->where('status', 'occupied');
             })
             ->latest('end_date')
             ->first();
@@ -93,11 +90,25 @@ class DashboardController extends Controller
             'maintenance' => Room::where('status', 'maintenance')->count(),
         ];
 
-        // Tenant Statistics
+        // Tenant Statistics (count active via direct status OR paid bookings)
+        $tenantActiveCount = Tenant::where(function ($q) {
+            $q->where('status', 'active')
+              ->orWhereHas('bookings', function ($bq) {
+                  $bq->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture']);
+              })
+              ->orWhereHas('bookings.payments', function ($pq) {
+                  $pq->where('payment_status', 'success');
+              });
+        })->count();
+
         $tenantStats = [
-            'total' => Tenant::count(),
-            'active' => Tenant::where('status', 'active')->count(),
-            'pending' => Tenant::where('status', 'pending')->count(),
+            'total'   => Tenant::count(),
+            'active'  => $tenantActiveCount,
+            'pending' => Tenant::where('status', 'pending')
+                ->whereDoesntHave('bookings', function ($q) {
+                    $q->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture']);
+                })
+                ->count(),
         ];
 
         // Booking Statistics

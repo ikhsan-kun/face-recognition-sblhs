@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Booking;
 use App\Models\Payment;
 use App\Models\Room;
+use App\Models\Tenant;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -149,7 +150,8 @@ class MidtransService
     public function getTransactionStatus(string $orderId): array
     {
         try {
-            $response = $this->sendRequest("/v1/transactions/{$orderId}/status", [], 'GET');
+            // Use v2 status endpoint (Midtrans Core API v2)
+            $response = $this->sendRequest("/v2/transactions/{$orderId}/status", [], 'GET');
 
             return [
                 'success' => true,
@@ -186,13 +188,37 @@ class MidtransService
             switch ($transactionStatus) {
                 case 'settlement':
                 case 'capture':
+                    // Idempotency: skip jika booking sudah paid atau payment sudah ada
+                    if (in_array($booking->payment_status, [Booking::PAYMENT_PAID, 'success', 'settlement', 'capture'])) {
+                        Log::info("Midtrans duplicate webhook ignored for order: {$orderId}");
+                        return [
+                            'success' => true,
+                            'message' => 'Payment already confirmed (duplicate webhook ignored)',
+                            'booking_id' => $booking->id,
+                        ];
+                    }
+
+                    // Cek duplikat berdasarkan transaction_id
+                    $existingPayment = Payment::where('transaction_id', $transactionId)
+                        ->where('booking_id', $booking->id)
+                        ->first();
+
+                    if ($existingPayment) {
+                        Log::info("Midtrans duplicate payment ignored for transaction: {$transactionId}");
+                        return [
+                            'success' => true,
+                            'message' => 'Payment record already exists (duplicate ignored)',
+                            'booking_id' => $booking->id,
+                        ];
+                    }
+
                     $booking->payment_status = Booking::PAYMENT_PAID;
                     $booking->payment_date = now();
                     $booking->midtrans_payment_type = $paymentType;
                     $booking->midtrans_transaction_id = $transactionId;
                     $booking->save();
 
-                    // Create payment record
+                    // Create payment record (hanya 1x)
                     Payment::create([
                         'booking_id' => $booking->id,
                         'amount' => $booking->total_amount,
@@ -211,8 +237,10 @@ class MidtransService
                     $booking->status = 'active';
                     $booking->save();
 
-                    $booking->tenant->status = Tenant::STATUS_ACTIVE;
-                    $booking->tenant->save();
+                    $tenant = $booking->tenant;
+                    $tenant->status = Tenant::STATUS_ACTIVE;
+                    $tenant->room_id = $booking->room_id;
+                    $tenant->save();
 
                     return [
                         'success' => true,

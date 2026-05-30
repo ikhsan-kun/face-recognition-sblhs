@@ -164,6 +164,37 @@ class TenantController extends Controller
         }
     }
 
+    /**
+     * Update user password
+     */
+    public function updatePassword(Request $request)
+    {
+        $user = Auth::user();
+
+        $request->validate([
+            'current_password'      => 'required|string',
+            'password'              => 'required|string|min:8|confirmed',
+        ]);
+
+        if (!Hash::check($request->current_password, $user->password)) {
+            return redirect()->back()
+                ->with('error', 'Password lama tidak sesuai.')
+                ->withInput();
+        }
+
+        try {
+            $user->update([
+                'password' => Hash::make($request->password),
+            ]);
+
+            return redirect()->back()
+                ->with('success', 'Password berhasil diubah.');
+        } catch (\Exception $e) {
+            return redirect()->back()
+                ->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
+        }
+    }
+
     // ==================== ADMIN METHODS ====================
 
     /**
@@ -171,7 +202,10 @@ class TenantController extends Controller
      */
     public function index(Request $request)
     {
-        $query = Tenant::with('room');
+        // Auto-repair: sync tenants whose booking is paid but tenant.status is still pending
+        $this->autoSyncTenantStatus();
+
+        $query = Tenant::with(['room', 'bookings']);
 
         // Filter by status
         if ($request->has('status') && $request->status) {
@@ -196,15 +230,74 @@ class TenantController extends Controller
 
         $tenants = $query->orderBy('name')->paginate(15);
 
-        // Statistics
+        // Statistics (recounted after sync)
         $stats = [
-            'total' => Tenant::count(),
-            'active' => Tenant::where('status', 'active')->count(),
-            'pending' => Tenant::where('status', 'pending')->count(),
+            'total'    => Tenant::count(),
+            'active'   => Tenant::where('status', 'active')->count(),
+            'pending'  => Tenant::where('status', 'pending')->count(),
             'inactive' => Tenant::where('status', 'inactive')->count(),
         ];
 
         return view('admin.tenants.index', compact('tenants', 'stats'));
+    }
+
+    /**
+     * Auto-sync tenant status from booking/payment records.
+     * Fixes stale 'pending' tenants after successful payments.
+     */
+    private function autoSyncTenantStatus(): void
+    {
+        try {
+            // Find pending tenants who have paid bookings
+            $pendingTenants = Tenant::where('status', 'pending')
+                ->whereHas('bookings', function ($q) {
+                    $q->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture']);
+                })
+                ->with(['bookings' => function ($q) {
+                    $q->whereIn('payment_status', ['paid', 'success', 'settlement', 'capture'])
+                      ->latest();
+                }])
+                ->get();
+
+            foreach ($pendingTenants as $tenant) {
+                $booking = $tenant->bookings->first();
+                if ($booking) {
+                    $tenant->update([
+                        'status'  => Tenant::STATUS_ACTIVE,
+                        'room_id' => $booking->room_id,
+                    ]);
+                    if ($booking->room) {
+                        $booking->room->update(['status' => 'occupied']);
+                    }
+                }
+            }
+
+            // Also check: pending tenants with successful payment records
+            $pendingTenants2 = Tenant::where('status', 'pending')
+                ->whereHas('bookings.payments', function ($q) {
+                    $q->where('payment_status', 'success');
+                })
+                ->with(['bookings' => function ($q) {
+                    $q->latest();
+                }])
+                ->get();
+
+            foreach ($pendingTenants2 as $tenant) {
+                $booking = $tenant->bookings->first();
+                if ($booking) {
+                    $tenant->update([
+                        'status'  => Tenant::STATUS_ACTIVE,
+                        'room_id' => $booking->room_id,
+                    ]);
+                    $booking->update(['payment_status' => 'paid', 'payment_date' => now()]);
+                    if ($booking->room) {
+                        $booking->room->update(['status' => 'occupied']);
+                    }
+                }
+            }
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::warning('autoSyncTenantStatus failed: ' . $e->getMessage());
+        }
     }
 
     /**
